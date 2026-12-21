@@ -1,19 +1,18 @@
 import { useCallback, useEffect, useState } from 'react'
 import CodePanel from './components/CodePanel.jsx'
-import StepLog from './components/StepLog.jsx'
+import ExplanationStrip from './components/ExplanationStrip.jsx'
 import Header from './components/Header.jsx'
 import Terminal from './components/Terminal.jsx'
+import VariablesPanel from './components/VariablesPanel.jsx'
 import Visualization from './components/Visualization.jsx'
 import { usePlayer } from './hooks/usePlayer.js'
 import { traceCode } from './lib/api.js'
-import { decodeCode, download, shareUrl } from './lib/share.js'
 import { outputUpTo } from './lib/trace.js'
 
 // Example traces are made by runner/build_traces.py (it runs before `npm run dev`).
-// Link parameters: ?example=linked_list&step=12, or a share link: ?code=<encoded>&step=12
+// Link parameters: ?example=linked_list&step=12
 const params = new URLSearchParams(window.location.search)
 const START_EXAMPLE = params.get('example')
-const START_CODE = params.get('code') ? decodeCode(params.get('code')) : null
 const START_STEP = Number(params.get('step')) || 1
 
 const STARTER_CODE = `# Write some Python, then press Run
@@ -34,7 +33,6 @@ export default function App() {
   const [editing, setEditing] = useState(false)
   const [running, setRunning] = useState(false)
   const [runError, setRunError] = useState(null)
-  const [shareStatus, setShareStatus] = useState(null)
   const player = usePlayer(trace?.steps.length ?? 0)
 
   const showTrace = useCallback((data, name, from = 'examples') => {
@@ -61,7 +59,6 @@ export default function App() {
       .then((res) => (res.ok ? res.json() : []))
       .then((list) => {
         setExamples(list)
-        if (START_CODE) return // a share link: its code is run below instead
         const start = list.find((ex) => ex.id === START_EXAMPLE) ?? list[0]
         if (start) setExampleId(start.id)
         else startEditing(STARTER_CODE, 'main.py')
@@ -91,37 +88,17 @@ export default function App() {
     }
   }, [trace, startApplied, player])
 
-  const run = async (codeToRun = code, name = fileName) => {
-    if (running || !codeToRun.trim()) return
+  const run = async () => {
+    if (running || !code.trim()) return
     setRunning(true)
     setRunError(null)
     try {
-      const data = await traceCode(codeToRun)
-      showTrace(data, name, 'your code')
+      const data = await traceCode(code)
+      showTrace(data, fileName, 'your code')
     } catch (err) {
       setRunError(err.message)
     } finally {
       setRunning(false)
-    }
-  }
-
-  // opened from a share link: show the shared code and run it straight away
-  useEffect(() => {
-    if (!START_CODE) return
-    startEditing(START_CODE, 'shared.py')
-    run(START_CODE, 'shared.py')
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  const share = async () => {
-    if (!code.trim()) return
-    const url = shareUrl(code, hasSteps ? player.index + 1 : 1)
-    try {
-      await navigator.clipboard.writeText(url)
-      setShareStatus('copied')
-      setTimeout(() => setShareStatus(null), 2000)
-    } catch {
-      window.prompt('Copy this link to share your code:', url)
     }
   }
 
@@ -141,18 +118,17 @@ export default function App() {
     }
   }
 
-  const hasSteps = !editing && trace && trace.steps.length > 0
-
   const header = (
     <Header
+      examples={examples}
+      current={exampleId}
+      onPickExample={setExampleId}
       onNewCode={() => startEditing(STARTER_CODE, 'main.py')}
-      onExportCode={() => download(fileName.endsWith('.py') ? fileName : `${fileName}.py`, code, 'text/x-python')}
-      onExportTrace={() => download(fileName.replace(/\.py$/, '') + '.trace.json', JSON.stringify(trace), 'application/json')}
-      canExportTrace={Boolean(trace)}
-      onShare={share}
-      shareStatus={shareStatus}
+      onOpenFile={openFile}
     />
   )
+
+  const hasSteps = !editing && trace && trace.steps.length > 0
   const step = hasSteps ? trace.steps[player.index] : null
   const prevStep = hasSteps ? trace.steps[player.index - 1] : null
   const isLast = hasSteps && player.index === player.last
@@ -175,46 +151,33 @@ export default function App() {
             prevLine={prevStep?.line}
             errorLine={syntaxError?.line ?? (isLast ? trace.error?.line : null)}
             onChange={setCode}
-            onRun={() => run()}
-            onOpenFile={openFile}
+            onRun={run}
             onEdit={() => { setEditing(true); setRunError(null) }}
           />
-          <div className="column-bottom">
-            {hasSteps ? (
-              <StepLog trace={trace} index={player.index} onJump={player.goTo} />
-            ) : (
-              <section className="panel log-panel" aria-label="What is happening">
-                <div className="panel-header"><span className="panel-title">WHAT'S HAPPENING</span></div>
-                <p className="log-empty">Every line gets explained here as your code runs, including why each <code>if</code> went the way it did.</p>
-              </section>
-            )}
-            <Terminal
-              output={hasSteps ? outputUpTo(trace.steps, player.index) : ''}
-              fileName={fileName}
-              error={runError ? { type: 'Unravel', message: runError } : isLast || syntaxError ? trace.error : null}
-              waiting={editing || !trace}
-            />
-          </div>
+          <Terminal
+            output={hasSteps ? outputUpTo(trace.steps, player.index) : ''}
+            fileName={fileName}
+            error={runError ? { type: 'Unravel', message: runError } : isLast || syntaxError ? trace.error : null}
+            waiting={editing || !trace}
+          />
         </div>
         <div className="column">
           {hasSteps ? (
-            <Visualization trace={trace} player={player} />
+            <>
+              <VariablesPanel step={step} prevStep={prevStep} />
+              <Visualization trace={trace} player={player} />
+            </>
           ) : (
-            <EmptyState
-              running={running}
-              editing={editing}
-              syntaxError={syntaxError}
-              examples={examples}
-              onPickExample={setExampleId}
-            />
+            <EmptyState running={running} editing={editing} syntaxError={syntaxError} />
           )}
         </div>
       </main>
+      {hasSteps && <ExplanationStrip trace={trace} index={player.index} />}
     </div>
   )
 }
 
-function EmptyState({ running, editing, syntaxError, examples, onPickExample }) {
+function EmptyState({ running, editing, syntaxError }) {
   let title = 'Press Run to see your code think'
   let detail = 'Variables, data structures and function calls will appear here, step by step.'
   if (running) {
@@ -233,18 +196,6 @@ function EmptyState({ running, editing, syntaxError, examples, onPickExample }) 
         {running && <div className="spinner" aria-hidden="true" />}
         <h2>{title}</h2>
         {detail && <p>{detail}</p>}
-        {editing && !running && examples.length > 0 && (
-          <div className="examples">
-            <div className="examples-title">or try an example</div>
-            <div className="examples-list">
-              {examples.map((ex) => (
-                <button key={ex.id} type="button" className="btn example-chip" onClick={() => onPickExample(ex.id)}>
-                  {ex.name}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
     </section>
   )
