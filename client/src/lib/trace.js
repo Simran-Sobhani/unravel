@@ -16,9 +16,11 @@ export function valueText(value, heap) {
 /** "fibonacci(2)": function name plus its simple (non-reference) arguments. */
 export function frameLabel(frame) {
   if (frame.func === 'global') return 'global'
-  const args = Object.values(frame.locals)
-    .filter((v) => v.kind === 'prim')
-    .map((v) => valueText(v))
+  // newer traces list the argument names; older ones: fall back to every simple value
+  const values = frame.args
+    ? frame.args.filter((name) => name !== 'self').map((name) => frame.locals[name])
+    : Object.values(frame.locals)
+  const args = values.filter((v) => v && v.kind === 'prim').map((v) => valueText(v))
   return `${frame.func}(${args.join(', ')})`
 }
 
@@ -127,5 +129,29 @@ export function layoutTree(nodes, { nodeWidth = 110, gapX = 16, levelHeight = 72
     positions,
     width: Math.max(0, nextX - gapX),
     height: (maxDepth + 1) * levelHeight - (levelHeight - 34),
+  }
+}
+
+/** A short readable preview: [5, 3], {0: 0, 1: 1}, Node(val=1, next=Node), "hi", 4 */
+export function previewText(value, heap, depth = 0) {
+  if (!value) return '?'
+  if (value.kind === 'prim') return valueText(value)
+  const obj = heap?.[value.id]
+  if (!obj) return '…'
+  if (depth > 1) return obj.type === 'object' ? obj.class : '…'
+  const inner = (v) => previewText(v, heap, depth + 1)
+  const more = (shown, total) => (total > shown ? ', …' : '')
+  switch (obj.type) {
+    case 'list': return `[${obj.items.slice(0, 6).map(inner).join(', ')}${more(Math.min(6, obj.items.length), obj.length)}]`
+    case 'tuple': return `(${obj.items.slice(0, 6).map(inner).join(', ')}${more(Math.min(6, obj.items.length), obj.length)})`
+    case 'set': case 'frozenset': return `{${obj.items.slice(0, 6).map(inner).join(', ')}${more(Math.min(6, obj.items.length), obj.length)}}`
+    case 'dict': return `{${obj.entries.slice(0, 4).map(([k, v]) => `${inner(k)}: ${inner(v)}`).join(', ')}${more(Math.min(4, obj.entries.length), obj.length)}}`
+    case 'object': {
+      const attrs = Object.entries(obj.attrs).slice(0, 3).map(([k, v]) => `${k}=${inner(v)}`)
+      return `${obj.class}(${attrs.join(', ')})`
+    }
+    case 'function': return `function ${obj.name}`
+    case 'class': return `class ${obj.name}`
+    default: return obj.repr ?? obj.type
   }
 }

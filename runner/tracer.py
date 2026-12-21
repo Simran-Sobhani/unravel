@@ -16,6 +16,7 @@ same process. Safety (time/memory limits, no file or network access) comes in
 Phase 3, when the tracer runs inside a Docker container.
 """
 
+import ast
 import builtins
 import io
 import json
@@ -31,6 +32,144 @@ MAX_DEPTH = 20                  # how deep we follow nested objects
 PRIMITIVES = (int, float, bool, str, type(None))
 
 
+
+# ---------------------------------------------------------------------- #
+# Explaining lines: what each statement is, and for conditions, the real
+# values Python compared. Only "safe" expressions are evaluated (names,
+# attributes, indexing, maths, comparisons, len/abs/min/max), so explaining
+# a line can never call the user's functions or change anything.
+# ---------------------------------------------------------------------- #
+
+SAFE_NODES = (
+    ast.Expression, ast.Name, ast.Load, ast.Attribute, ast.Subscript, ast.Constant,
+    ast.Compare, ast.BoolOp, ast.UnaryOp, ast.BinOp, ast.Tuple, ast.List, ast.Slice,
+    ast.cmpop, ast.boolop, ast.unaryop, ast.operator, ast.Call,
+)
+SAFE_CALLS = {"len", "abs", "min", "max"}
+CMP_SYMBOLS = {
+    ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">=",
+    ast.Is: "is", ast.IsNot: "is not", ast.In: "in", ast.NotIn: "not in",
+}
+
+
+def short_repr(value, limit=40):
+    text = repr(value)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+class LineExplainer:
+    def __init__(self, code):
+        self.code = code
+        self.by_line = {}
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            return
+        for node in ast.walk(tree):
+            if isinstance(node, ast.stmt):
+                # keep the outermost statement that starts on each line
+                current = self.by_line.get(node.lineno)
+                if current is None or node.col_offset < current.col_offset:
+                    self.by_line[node.lineno] = node
+
+    def source(self, node):
+        return ast.get_source_segment(self.code, node) or ""
+
+    def is_safe(self, node):
+        for child in ast.walk(node):
+            if not isinstance(child, SAFE_NODES):
+                return False
+            if isinstance(child, ast.Call):
+                if not (isinstance(child.func, ast.Name) and child.func.id in SAFE_CALLS) or child.keywords:
+                    return False
+        return True
+
+    def evaluate(self, node, frame):
+        """(ok, value) for a safe expression, using the frame's current variables."""
+        if not self.is_safe(node):
+            return False, None
+        try:
+            expr = ast.fix_missing_locations(ast.Expression(body=node))
+            value = eval(compile(expr, "<explain>", "eval"), frame.f_globals, dict(frame.f_locals))
+            return True, value
+        except Exception:
+            return False, None
+
+    def substitute(self, node, frame):
+        """The expression with its pieces replaced by their values, e.g. '34 > 25'."""
+        if isinstance(node, ast.Constant):
+            return short_repr(node.value)
+        if isinstance(node, ast.Compare):
+            parts = [self.substitute(node.left, frame)]
+            for op, right in zip(node.ops, node.comparators):
+                parts += [CMP_SYMBOLS.get(type(op), "?"), self.substitute(right, frame)]
+            return " ".join(parts)
+        if isinstance(node, ast.BoolOp):
+            joiner = " and " if isinstance(node.op, ast.And) else " or "
+            return joiner.join(f"({self.substitute(v, frame)})" if isinstance(v, ast.BoolOp) else self.substitute(v, frame) for v in node.values)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return "not " + self.substitute(node.operand, frame)
+        ok, value = self.evaluate(node, frame)
+        return short_repr(value) if ok else self.source(node)
+
+    def explain(self, lineno, frame):
+        node = self.by_line.get(lineno)
+        if node is None:
+            return None
+        info = {"kind": type(node).__name__.lower()}
+
+        if isinstance(node, (ast.If, ast.While)):
+            line_text = self.code.splitlines()[lineno - 1].lstrip()
+            info["kind"] = "elif" if line_text.startswith("elif") else ("if" if isinstance(node, ast.If) else "while")
+            info["test"] = self.source(node.test)
+            ok, value = self.evaluate(node.test, frame)
+            if ok:
+                info["values"] = self.substitute(node.test, frame)
+                info["result"] = bool(value)
+            info["body"] = [node.body[0].lineno, node.body[-1].end_lineno]
+        elif isinstance(node, ast.For):
+            info["target"] = self.source(node.target)
+            info["iter"] = self.source(node.iter)
+            info["body"] = [node.body[0].lineno, node.body[-1].end_lineno]
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            info["kind"] = "def"
+            info["name"] = node.name
+            info["params"] = [a.arg for a in node.args.args]
+        elif isinstance(node, ast.ClassDef):
+            info["kind"] = "class"
+            info["name"] = node.name
+            info["methods"] = [n.name for n in node.body if isinstance(n, ast.FunctionDef)]
+        elif isinstance(node, ast.Assign):
+            info["targets"] = [self.source(t) for t in node.targets]
+            info["value"] = self.source(node.value)
+            # a, b = b, a  →  a swap: record the values being swapped
+            target = node.targets[0]
+            if (isinstance(target, ast.Tuple) and isinstance(node.value, ast.Tuple)
+                    and len(target.elts) == len(node.value.elts) == 2
+                    and self.source(target.elts[0]) == self.source(node.value.elts[1])
+                    and self.source(target.elts[1]) == self.source(node.value.elts[0])):
+                info["kind"] = "swap"
+                # in the order they are written on the left: a, b
+                info["names"] = [self.source(e) for e in target.elts]
+                values = [self.evaluate(e, frame) for e in reversed(node.value.elts)]
+                if all(ok for ok, _ in values):
+                    info["values"] = [short_repr(v) for _, v in values]
+        elif isinstance(node, ast.AugAssign):
+            info["kind"] = "augassign"
+            info["target"] = self.source(node.target)
+            info["op"] = type(node.op).__name__
+            info["value"] = self.source(node.value)
+        elif isinstance(node, ast.Return):
+            info["value"] = self.source(node.value) if node.value else None
+        elif isinstance(node, ast.Expr):
+            info["kind"] = "call" if isinstance(node.value, ast.Call) else "expr"
+            info["expr"] = self.source(node.value)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            info["kind"] = "import"
+            info["names"] = [a.asname or a.name for a in node.names]
+        return info
+
+
 class StepLimitReached(Exception):
     """Raised inside the tracer when the program takes too many steps."""
 
@@ -44,10 +183,11 @@ class Tracer:
         self.stdout_len = 0          # how much output we've already recorded
         self.object_ids = {}         # id(obj) -> short stable id like "1", "2", ...
         self.keep_alive = []         # hold references so Python can't reuse an id() mid-trace
+        self.explainer = LineExplainer(code)
 
-
+    # ------------------------------------------------------------------ #
     # Turning Python values into JSON
-
+    # ------------------------------------------------------------------ #
 
     def ref_id(self, obj):
         """Give each object a short id that stays the same for the whole trace."""
@@ -131,9 +271,9 @@ class Tracer:
 
         return {"type": "other", "class": type(obj).__name__, "repr": repr(obj)[:MAX_STR_LEN]}
 
-
+    # ------------------------------------------------------------------ #
     # Recording steps
-
+    # ------------------------------------------------------------------ #
 
     @staticmethod
     def is_user_frame(frame):
@@ -150,8 +290,10 @@ class Tracer:
         while frame is not None:
             if self.is_user_frame(frame):
                 name = frame.f_code.co_name
+                code = frame.f_code
                 stack.append({
                     "func": "global" if name == "<module>" else name,
+                    "args": list(code.co_varnames[:code.co_argcount + code.co_kwonlyargcount]),
                     "line": frame.f_lineno,
                     "locals": {
                         k: self.encode(v, heap)
@@ -183,6 +325,10 @@ class Tracer:
             "heap": heap,
             "stdout_delta": self.take_output(),
         }
+        if event == "line":
+            info = self.explainer.explain(frame.f_lineno, frame)
+            if info:
+                step["explain"] = info
         if event == "return":
             step["return_value"] = self.encode(arg, heap)
         if event == "exception":
@@ -194,14 +340,18 @@ class Tracer:
         # Only trace the user's own code, not Python's internals or libraries.
         if not self.is_user_frame(frame):
             return None
+        # Don't step through class bodies (`class Node:`): they are not function calls.
+        # Functions have the CO_NEWLOCALS flag; class bodies and the module don't.
+        if frame.f_code.co_name != "<module>" and not frame.f_code.co_flags & 0x02:
+            return None
         # Skip the "call" event for the program itself (it has no real line yet).
         if not (event == "call" and frame.f_code.co_name == "<module>"):
             self.record(frame, event, arg)
         return self.trace_function
 
-
+    # ------------------------------------------------------------------ #
     # Running the code
-
+    # ------------------------------------------------------------------ #
 
     def run(self):
         result = {"code": self.code, "steps": self.steps, "truncated": False, "error": None}

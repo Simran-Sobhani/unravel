@@ -1,7 +1,23 @@
-import { useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
-export default function Header({ examples, current, onPickExample, onNewCode, onOpenFile }) {
-  const fileInput = useRef(null)
+export default function Header({ onNewCode, onExportCode, onExportTrace, canExportTrace, onShare, shareStatus }) {
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuRef = useRef(null)
+
+  // close the export menu when clicking elsewhere or pressing Escape
+  useEffect(() => {
+    if (!menuOpen) return
+    const onClick = (e) => { if (!menuRef.current?.contains(e.target)) setMenuOpen(false) }
+    const onKey = (e) => { if (e.key === 'Escape') setMenuOpen(false) }
+    document.addEventListener('mousedown', onClick)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onClick)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [menuOpen])
+
+  const pick = (action) => { setMenuOpen(false); action() }
 
   return (
     <header className="header">
@@ -10,36 +26,37 @@ export default function Header({ examples, current, onPickExample, onNewCode, on
         <span className="brand-name">UNRAVEL</span>
         <span className="brand-tagline">See your code think</span>
       </div>
-      <span className="badge">● Python 3</span>
       <div className="spacer" />
 
       <button type="button" className="btn" onClick={onNewCode}>+ New code</button>
 
-      <label className="panel-meta" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        Example
-        <select className="select" value={current} onChange={(e) => onPickExample(e.target.value)}>
-          {current === '' && <option value="">Choose…</option>}
-          {examples.map((ex) => (
-            <option key={ex.id} value={ex.id}>{ex.name}</option>
-          ))}
-        </select>
-      </label>
+      <div className="menu" ref={menuRef}>
+        <button
+          type="button"
+          className="btn"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((o) => !o)}
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3v12" /><path d="M7 10l5 5 5-5" /><path d="M5 21h14" /></svg>
+          Export
+        </button>
+        {menuOpen && (
+          <div className="menu-list" role="menu">
+            <button type="button" role="menuitem" className="menu-item" onClick={() => pick(onExportCode)}>
+              Code <span className="menu-hint">.py</span>
+            </button>
+            <button type="button" role="menuitem" className="menu-item" onClick={() => pick(onExportTrace)} disabled={!canExportTrace}>
+              Trace <span className="menu-hint">.json</span>
+            </button>
+          </div>
+        )}
+      </div>
 
-      <button type="button" className="btn" onClick={() => fileInput.current.click()}>
-        Open .py…
+      <button type="button" className="btn btn-primary" onClick={onShare}>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4" /></svg>
+        {shareStatus === 'copied' ? 'Link copied' : 'Share'}
       </button>
-      <input
-        ref={fileInput}
-        type="file"
-        accept=".py,.json,text/x-python,application/json"
-        className="sr-only"
-        tabIndex={-1}
-        onChange={(e) => {
-          const file = e.target.files?.[0]
-          if (file) onOpenFile(file)
-          e.target.value = ''
-        }}
-      />
     </header>
   )
 }
