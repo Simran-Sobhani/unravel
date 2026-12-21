@@ -28,3 +28,7 @@ Thumbs.db
 # Test / coverage
 coverage/
 .pytest_cache/
+
+# Generated traces (made by runner/build_traces.py)
+client/public/traces/
+traces/
