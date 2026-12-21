@@ -1,6 +1,6 @@
 import { useRef } from 'react'
 
-export default function Header({ examples, current, onPickExample, onOpenFile }) {
+export default function Header({ examples, current, onPickExample, onNewCode, onOpenFile }) {
   const fileInput = useRef(null)
 
   return (
@@ -13,24 +13,25 @@ export default function Header({ examples, current, onPickExample, onOpenFile })
       <span className="badge">● Python 3</span>
       <div className="spacer" />
 
+      <button type="button" className="btn" onClick={onNewCode}>+ New code</button>
+
       <label className="panel-meta" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         Example
         <select className="select" value={current} onChange={(e) => onPickExample(e.target.value)}>
+          {current === '' && <option value="">Choose…</option>}
           {examples.map((ex) => (
             <option key={ex.id} value={ex.id}>{ex.name}</option>
           ))}
-          {!examples.some((ex) => ex.id === current) && <option value={current}>{current}</option>}
         </select>
       </label>
 
-      {/* Until the API exists (Phase 3), you can open any trace JSON made by tracer.py */}
       <button type="button" className="btn" onClick={() => fileInput.current.click()}>
-        Open trace…
+        Open .py…
       </button>
       <input
         ref={fileInput}
         type="file"
-        accept=".json,application/json"
+        accept=".py,.json,text/x-python,application/json"
         className="sr-only"
         tabIndex={-1}
         onChange={(e) => {
