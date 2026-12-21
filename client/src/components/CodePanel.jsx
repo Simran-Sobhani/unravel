@@ -10,8 +10,9 @@ import { FileIcon, PlayIcon } from './Icons.jsx'
  */
 export default function CodePanel({
   code, fileName, folder, editing, running, currentLine, prevLine, errorLine,
-  onChange, onRun, onEdit,
+  onChange, onRun, onEdit, onOpenFile,
 }) {
+  const fileInput = useRef(null)
   return (
     <section className="panel panel-grow" aria-label="Code">
       <div className="panel-header">
@@ -20,22 +21,31 @@ export default function CodePanel({
           <span className="folder">{editing ? 'editing /' : `${folder} /`}</span>
           <span>{fileName}</span>
         </span>
-        {editing ? (
-          <span style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <span className="panel-meta">⌘/Ctrl + Enter</span>
-            <button type="button" className="btn btn-primary" onClick={onRun} disabled={running}>
-              <PlayIcon />{running ? 'Running…' : 'Run'}
-            </button>
-          </span>
-        ) : (
-          <span style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-            <span className="legend">
-              <span><span style={{ color: 'var(--primary)' }}>▶</span> running now</span>
-              <span><span style={{ color: 'var(--text-dim)' }}>▷</span> just ran</span>
-            </span>
+        <span className="panel-actions">
+          <span className="badge">● Python 3</span>
+          {editing ? (
+            <>
+              <button type="button" className="btn" onClick={() => fileInput.current.click()}>Open file…</button>
+              <input
+                ref={fileInput}
+                type="file"
+                accept=".py,.json,text/x-python,application/json"
+                className="sr-only"
+                tabIndex={-1}
+                onChange={(e) => {
+                  const file = e.target.files?.[0]
+                  if (file) onOpenFile(file)
+                  e.target.value = ''
+                }}
+              />
+              <button type="button" className="btn btn-primary" onClick={onRun} disabled={running} title="⌘/Ctrl + Enter">
+                <PlayIcon />{running ? 'Running…' : 'Run'}
+              </button>
+            </>
+          ) : (
             <button type="button" className="btn" onClick={onEdit}>Edit code</button>
-          </span>
-        )}
+          )}
+        </span>
       </div>
       {editing
         ? <CodeEditor value={code} onChange={onChange} onRun={onRun} />
@@ -47,14 +57,21 @@ export default function CodePanel({
 function CodeView({ code, currentLine, prevLine, errorLine }) {
   const lines = useMemo(() => code.replace(/\n$/, '').split('\n').map(highlightLine), [code])
   const currentRef = useRef(null)
+  const boxRef = useRef(null)
 
-  // keep the running line in view for long programs
+  // keep the running line in the middle of the code box
   useEffect(() => {
-    currentRef.current?.scrollIntoView({ block: 'nearest' })
+    const box = boxRef.current
+    const line = currentRef.current
+    if (!box || !line) return
+    box.scrollTo({
+      top: line.offsetTop - box.clientHeight / 2 + line.clientHeight / 2,
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    })
   }, [currentLine, errorLine])
 
   return (
-    <div className="code">
+    <div className="code" ref={boxRef}>
       {lines.map((tokens, i) => {
         const n = i + 1
         const isError = n === errorLine

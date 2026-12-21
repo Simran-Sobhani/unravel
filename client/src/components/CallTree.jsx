@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { buildCallTree, layoutTree, nodeStatus, runningNodeId, valueText } from '../lib/trace.js'
 
 const NODE_H = 34
@@ -12,15 +12,26 @@ export default function CallTree({ steps, index }) {
     return Math.ceil(longest * CHAR_W + 28)
   }, [nodes])
   const layout = useMemo(() => layoutTree(nodes, { nodeWidth: NODE_W, gapX: 12 }), [nodes, NODE_W])
-  const hasNesting = nodes.some((n) => n.children.length > 0)
-  if (!hasNesting) return null
-
   const running = runningNodeId(nodes, index)
+  const scrollRef = useRef(null)
+
+  // keep the running call in the middle of the box
+  useEffect(() => {
+    const box = scrollRef.current
+    const pos = layout.positions[running]
+    if (!box || !pos) return
+    box.scrollTo({
+      left: pos.x + NODE_W / 2 - box.clientWidth / 2,
+      top: pos.y - box.clientHeight / 2 + 40,
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    })
+  }, [running, layout, NODE_W])
+
+  if (nodes.length === 0) return null
 
   return (
-    <div className="tree-wrap" style={{ flexBasis: layout.width }}>
-      <div className="viz-section-title">function calls</div>
-      <div style={{ overflowX: 'auto' }}>
+    <div className="tree-wrap">
+      <div className="tree-scroll" ref={scrollRef}>
         <div className="tree" style={{ width: layout.width, height: layout.height }}>
           <svg width={layout.width} height={layout.height} style={{ position: 'absolute', inset: 0 }} aria-hidden="true">
             {nodes.filter((n) => n.parent !== null).map((n) => {

@@ -96,3 +96,47 @@ def test_syntax_error_is_recorded():
 def test_trace_is_valid_json():
     result = trace("import math\nx = [1, {'a': (2, 3)}, {4}]\ny = math.inf")
     json.dumps(result)                        # must not raise
+
+
+def test_frames_list_their_arguments():
+    result = trace("def add(a, b):\n    total = a + b\n    return total\n\nadd(1, 2)")
+    frame = next(s for s in result["steps"] if s["func"] == "add")["stack"][-1]
+    assert frame["args"] == ["a", "b"]
+
+
+def test_class_bodies_are_not_traced_as_calls():
+    result = trace("class Point:\n    x = 0\n\np = Point()")
+    assert all(step["func"] != "Point" for step in result["steps"])
+
+
+def explain_at(result, line):
+    return next(s["explain"] for s in result["steps"] if s["line"] == line and "explain" in s)
+
+
+def test_condition_shows_real_values():
+    code = "arr = [4, 2]\nif arr[0] > arr[1]:\n    print('big')\n"
+    info = explain_at(trace(code), 2)
+    assert info["kind"] == "if"
+    assert info["values"] == "4 > 2"
+    assert info["result"] is True
+
+
+def test_swap_is_recognised_with_values():
+    code = "arr = [4, 2]\narr[0], arr[1] = arr[1], arr[0]\n"
+    info = explain_at(trace(code), 2)
+    assert info["kind"] == "swap"
+    assert info["names"] == ["arr[0]", "arr[1]"]
+    assert info["values"] == ["4", "2"]   # values before the swap
+
+
+def test_def_and_class_are_described():
+    code = "def add(a, b):\n    return a + b\n\nclass Box:\n    def open(self):\n        pass\n"
+    result = trace(code)
+    assert explain_at(result, 1) == {"kind": "def", "name": "add", "params": ["a", "b"]}
+    assert explain_at(result, 4)["methods"] == ["open"]
+
+
+def test_explaining_never_calls_user_functions():
+    code = "calls = []\ndef f():\n    calls.append(1)\n    return True\nif f():\n    pass\nprint(len(calls))\n"
+    output = "".join(s["stdout_delta"] for s in trace(code)["steps"])
+    assert output == "1\n"   # f() ran once (by the program), not again by the explainer
